@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from electrumx.lib.coins import Zcash
+from electrumx.lib.coins import Zcash, ZcashTestnet
 from electrumx.lib.hash import double_sha256, hash_to_hex_str, hex_str_to_hash
 from electrumx.lib.tx import DeserializerZcash, TxZcash, ZcashDeserializeError
 
 
 FIXTURES = sorted((Path(__file__).parents[1] / 'transactions').glob('zcash_*.json'))
 BLOCK_FIXTURES = [
-    path for path in sorted((Path(__file__).parents[1] / 'blocks').glob('zcash_mainnet_*.json'))
+    path for path in sorted((Path(__file__).parents[1] / 'blocks').glob('zcash_*.json'))
     if 'merkle_root' in json.loads(path.read_text())
 ]
 
@@ -58,6 +58,29 @@ def test_zcash_v5_v6_transaction(fixture_path):
     offset_reader = DeserializerZcash(b'\x00' + raw_tx, start=1)
     assert offset_reader.read_tx() == tx
     assert offset_reader.cursor == len(raw_tx) + 1
+
+
+@pytest.mark.parametrize('version,encoded,digest', [
+    (5, '050000800a27a726d90a197700000000010000000000000000',
+     '328d975581fbf002206ef6f0b69fe57fb47f40ec31c59ac62c3565d4e259e128'),
+    (6, '0600008098b684d8d90a19770000000001000000000000000000',
+     '78296c68a370c2e1f058d997c81c7b011c4562c52fc5ca2994ad59cd179fbe9e'),
+])
+def test_zcash_nu7_reference_txid(version, encoded, digest):
+    # Empty codec vectors, not spendable transactions. Digests are in wire order.
+    # Zebra a47a43cbb, zebra-chain/src/parameters/tests.rs:
+    # nu7_branch_id_and_transaction_formats (librustzcash PR 3047, 517047de130e).
+    raw = bytes.fromhex(encoded)
+    reader = DeserializerZcash(raw + b'next')
+    tx = reader.read_tx()
+    assert isinstance(tx, TxZcash)
+    assert tx.version == version
+    assert tx.consensus_branch_id == 0x77190AD9
+    assert tx.expiry_height == 1
+    assert tx.fee_adjustment == 0
+    assert tx.txid_rev == bytes.fromhex(digest)
+    assert reader.cursor == len(raw)
+    assert reader._zcash_read(4) == b'next'
 
 
 @pytest.mark.parametrize('fixture_path', FIXTURES, ids=lambda path: path.stem)
@@ -121,19 +144,43 @@ def test_zcash_non_overwintered_versions_use_sprout_encoding(version):
 def test_zcash_block_consumption_and_merkle_root(fixture_path):
     fixture = json.loads(fixture_path.read_text())
     raw_block = bytes.fromhex(fixture['block'])
-    header = Zcash.block_header(raw_block, fixture['height'])
+    coin = ZcashTestnet if fixture_path.name.startswith('zcash_testnet_') else Zcash
+    header = coin.block_header(raw_block, fixture['height'])
     deserializer = DeserializerZcash(raw_block, start=len(header))
     transactions = deserializer.read_tx_block()
 
     assert deserializer.cursor == len(raw_block)
     if fixture['height'] == 3428144:
         assert [tx.version for tx in transactions] == [6, 4, 6]
+    assert [hash_to_hex_str(tx.txid_rev) for tx in transactions] == fixture['tx']
     hashes = [tx.txid_rev for tx in transactions]
     while len(hashes) > 1:
         if len(hashes) & 1:
             hashes.append(hashes[-1])
         hashes = [double_sha256(left + right) for left, right in zip(hashes[::2], hashes[1::2])]
     assert hashes[0] == hex_str_to_hash(fixture['merkle_root'])
+    assert hashes[0] == header[36:68]
+
+
+def test_zcash_testnet_nu7_activation_boundary():
+    previous_hash = None
+    for height, branch_id, versions in [
+        (4_465_025, 0x37A5165B, [6, 5]),
+        (4_465_026, 0x77190AD9, [6, 5]),
+        (4_465_027, 0x77190AD9, [6]),
+    ]:
+        path = Path(__file__).parents[1] / 'blocks' / f'zcash_testnet_{height}.json'
+        fixture = json.loads(path.read_text())
+        assert fixture['height'] == height
+        block = ZcashTestnet.block(bytes.fromhex(fixture['block']), height)
+        assert hash_to_hex_str(ZcashTestnet.header_hash_rev(block.header)) == fixture['hash']
+        if previous_hash is not None:
+            assert ZcashTestnet.header_prevhash_rev(block.header) == previous_hash
+        previous_hash = hex_str_to_hash(fixture['hash'])
+        assert [tx.version for tx in block.transactions] == versions
+        assert all(tx.consensus_branch_id == branch_id for tx in block.transactions)
+        assert block.transactions[0].inputs[0].is_generation()
+        assert block.transactions[0].expiry_height == height
 
 
 @pytest.mark.parametrize('name', ('zcash_mainnet_f9369e', 'zcash_mainnet_f15bfc'))

@@ -71,6 +71,52 @@ def test_zcash_v5_v6_rejects_invalid_encoding(fixture_path):
         DeserializerZcash(raw[:-1]).read_tx()
 
 
+@pytest.mark.parametrize('version,group_id', [
+    (0, 0), (1, 0), (2, 0),
+    (3, 0), (4, 0), (5, 0), (6, 0),
+    (3, 0x892F2085), (4, 0x03C48270),
+    (5, 0xD884B698), (6, 0x26A7270A),
+    (7, 0x74616368), (8, 0xD884B698), (0x7fffffff, 0xffffffff),
+])
+def test_zcash_rejects_unknown_overwintered_format_before_body(version, group_id):
+    header = (version | 0x80000000).to_bytes(4, 'little') + group_id.to_bytes(4, 'little')
+    reader = DeserializerZcash(header + bytes(64))
+    with pytest.raises(ZcashDeserializeError, match=(
+            f'unknown Zcash transaction format: overwintered=1, version={version}, '
+            f'version_group_id=0x{group_id:08x}')):
+        reader.read_tx()
+    assert reader.cursor == len(header)
+
+
+def test_zcash_rejects_zero_sprout_version():
+    with pytest.raises(ZcashDeserializeError, match='overwintered=0, version=0'):
+        DeserializerZcash(bytes(32)).read_tx()
+
+
+@pytest.mark.parametrize('size', range(8))
+def test_zcash_rejects_truncated_format_header(size):
+    header = bytes.fromhex('030000807082c403')
+    with pytest.raises(ZcashDeserializeError, match='truncated'):
+        DeserializerZcash(header[:size]).read_tx()
+
+
+@pytest.mark.parametrize('version', [1, 2, 3, 4, 5, 6, 7, 0x7fffffff])
+def test_zcash_non_overwintered_versions_use_sprout_encoding(version):
+    # Empty transparent vectors, lockTime=42, and (v2 onward) no JoinSplits.
+    raw = version.to_bytes(4, 'little') + b'\x00\x00\x2a\x00\x00\x00'
+    if version >= 2:
+        raw += b'\x00'
+    reader = DeserializerZcash(raw + b'next')
+    tx = reader.read_tx()
+    assert not isinstance(tx, TxZcash)
+    assert tx.version == version
+    assert tx.locktime == 42
+    assert tx.inputs == [] and tx.outputs == []
+    assert tx.txid_rev == double_sha256(raw)
+    assert reader.cursor == len(raw)
+    assert reader._zcash_read(4) == b'next'
+
+
 @pytest.mark.parametrize('fixture_path', BLOCK_FIXTURES, ids=lambda path: path.stem)
 def test_zcash_block_consumption_and_merkle_root(fixture_path):
     fixture = json.loads(fixture_path.read_text())

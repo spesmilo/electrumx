@@ -1425,8 +1425,12 @@ class TxZcash(Tx):
 
 
 class DeserializerZcash(DeserializerEquihash):
-    _V5_VERSION_GROUP_ID = 0x26A7270A
-    _V6_VERSION_GROUP_ID = 0xD884B698
+    _VERSION_GROUP_IDS = {
+        3: 0x03C48270,
+        4: 0x892F2085,
+        5: 0x26A7270A,
+        6: 0xD884B698,
+    }
 
     @staticmethod
     def _hash(personalization, data=b''):
@@ -1601,21 +1605,34 @@ class DeserializerZcash(DeserializerEquihash):
             data += anchor
         return self._hash(top_person, data), value_balance
 
-    def _read_v5_or_v6(self, version, header):
-        version_group_id = int.from_bytes(self._zcash_read(4), 'little')
-        expected_group_id = (self._V5_VERSION_GROUP_ID if version == 5
-                             else self._V6_VERSION_GROUP_ID)
-        if version_group_id != expected_group_id:
-            raise ZcashDeserializeError('unknown Zcash transaction format')
+    def _zcash_header(self):
+        header_bytes = self._zcash_read(4)
+        header = int.from_bytes(header_bytes, 'little')
+        overwintered = bool(header & 0x80000000)
+        version = header & 0x7fffffff
+        version_group_id = None
+        if overwintered:
+            version_group_id = int.from_bytes(self._zcash_read(4), 'little')
+            if self._VERSION_GROUP_IDS.get(version) != version_group_id:
+                raise ZcashDeserializeError(
+                    f'unknown Zcash transaction format: overwintered=1, version={version}, '
+                    f'version_group_id=0x{version_group_id:08x}')
+        elif version == 0:
+            raise ZcashDeserializeError(
+                'unknown Zcash transaction format: overwintered=0, version=0')
+        # As in TxVersion::read, every positive non-overwintered version is
+        # Sprout; versions >= 2 use its JoinSplit encoding.
+        return header_bytes, version, overwintered, version_group_id
+
+    def _read_v5_or_v6(self, version, header, version_group_id):
         branch_id_bytes = self._zcash_read(4)
         consensus_branch_id = int.from_bytes(branch_id_bytes, 'little')
         locktime = int.from_bytes(self._zcash_read(4), 'little')
         expiry_height = int.from_bytes(self._zcash_read(4), 'little')
-        # This is the NU6.3 v6 layout.  ZIP-233, which Zebra does not currently
-        # enable, inserts an 8-byte zip233Amount here.  Its value must be committed
-        # to header_digest and subtracted from fee_adjustment.  Do not silently parse
-        # ZIP-233 transactions using this layout; add an activation-aware branch when
-        # that consensus change is deployed.
+        # This is the NU6.3/NU7 v6 layout.  NU7 does not include ZIP-233 and
+        # adds no zip233Amount field.  A format that includes ZIP-233 would need
+        # to read its 8-byte amount here, commit it to header_digest, and subtract
+        # it from fee_adjustment.  Handle such a format explicitly if deployed.
         header_digest = self._hash(b'ZTxIdHeadersHash',
                                    header + version_group_id.to_bytes(4, 'little') +
                                    branch_id_bytes + locktime.to_bytes(4, 'little') +
@@ -1645,22 +1662,13 @@ class DeserializerZcash(DeserializerEquihash):
 
     def read_tx(self):
         orig_start = self.cursor
-        start = self.cursor
-        header = int.from_bytes(self._zcash_read(4), 'little')
-        overwintered = ((header >> 31) == 1)
-        if overwintered:
-            version = header & 0x7fffffff
-            self._zcash_read(4)  # versionGroupId
-        else:
-            version = header
+        header, version, overwintered, version_group_id = self._zcash_header()
 
-        if version in (5, 6):
-            self.cursor = orig_start
-            header_bytes = self._zcash_read(4)
-            return self._read_v5_or_v6(version, header_bytes)
+        if overwintered and version in (5, 6):
+            return self._read_v5_or_v6(version, header, version_group_id)
 
-        is_overwinter_v3 = version == 3
-        is_sapling_v4 = version == 4
+        is_overwinter_v3 = overwintered and version == 3
+        is_sapling_v4 = overwintered and version == 4
 
         base_tx = Tx(
             version=version,

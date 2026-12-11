@@ -442,6 +442,21 @@ class BitcoinTestnet4(BitcoinTestnetMixin, Bitcoin):
     RPC_PORT = 48332
 
 
+class BitcoinTestnet5(BitcoinTestnetMixin, Bitcoin):
+    # https://github.com/bitcoin/bips/blob/master/bip-0095.md
+    NET = "testnet5"
+    GENESIS_HASH = ('00000000000008c1637e7d3252dc1c33'
+                    '3d4546fd6fff6a474b200d674a91d497')
+    PEERS = [
+        # libbitcoin servers. They fail peer verification, as server.features does not list their hostname.
+        'wormer.libbitcoin.net s58643',
+        'carmine.libbitcoin.net s58643',
+    ]
+    TX_COUNT = 1
+    TX_COUNT_HEIGHT = 1
+    RPC_PORT = 18352
+
+
 ######################################################################
 # Non-Bitcoin stuff goes strictly below this line.
 ######################################################################

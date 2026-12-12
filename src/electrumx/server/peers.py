@@ -66,6 +66,34 @@ class PeerSession(RPCSessionWithTaskGroup):
             await handler_invocation(None, request)   # Raises
 
 
+def _normalize_host(host: str) -> str:
+    # "evil.example." is the same host as "evil.example"
+    return host.strip().lower().rstrip('.')
+
+
+def parse_blacklist(text: str) -> set[str]:
+    '''Parse a blacklist: a JSON array of hostnames, '*.domain' wildcards and IP addresses.'''
+    entries = set()
+    for entry in json_deserialize(text):
+        entry = _normalize_host(entry)
+        if not entry:
+            continue
+        entries.add(entry)
+        # peer hostnames are ASCII, so also keep the punycode form of internationalized entries
+        try:
+            entries.add(entry.encode('idna').decode('ascii'))
+        except UnicodeError:
+            pass
+    return entries
+
+
+def blacklist_matches(blacklist: set[str], host: str, ip_addr: Optional[str]) -> bool:
+    '''True if the host, '*.' + its last two labels, or its IP address is blacklisted.'''
+    host = _normalize_host(host)
+    second_level_domain = '*.' + '.'.join(host.split('.')[-2:])
+    return any(item in blacklist for item in (host, second_level_domain, ip_addr))
+
+
 class PeerManager:
     '''Looks after the DB of peer network servers.
 
@@ -157,7 +185,7 @@ class PeerManager:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url) as response:
                     text = await response.text()
-            return {entry.lower() for entry in json_deserialize(text)}
+            return parse_blacklist(text)
 
         while True:
             try:
@@ -173,10 +201,7 @@ class PeerManager:
             await sleep(600)
 
     def _is_blacklisted(self, peer: Peer) -> bool:
-        host = peer.host.lower()
-        second_level_domain = '*.' + '.'.join(host.split('.')[-2:])
-        return any(item in self.blacklist
-                   for item in (host, second_level_domain, peer.ip_addr))
+        return blacklist_matches(self.blacklist, peer.host, peer.ip_addr)
 
     def _get_recent_good_peers(self) -> list[Peer]:
         cutoff = time.time() - STALE_SECS

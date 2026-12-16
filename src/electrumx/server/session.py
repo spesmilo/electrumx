@@ -2021,10 +2021,16 @@ class ElectrumX(SessionBase):
             last_height = start_height + count - 1
             result.update(await self._merkle_proof(cp_height, last_height))
 
+        # Split the concatenated buffer at header boundaries. header_offset()
+        # returns absolute byte offsets in the headers file, so subtract the
+        # offset of start_height to make them relative to this buffer. (The
+        # original code assumed offsets from height 0, which only works for
+        # fixed-size headers; it mis-splits variable-length headers.)
+        base = self.db.header_offset(start_height)
         cursor = 0
-        height = 0
+        height = start_height
         while cursor < len(headers):
-            next_cursor = self.db.header_offset(height + 1)
+            next_cursor = self.db.header_offset(height + 1) - base
             header = headers[cursor:next_cursor]
             result['headers'].append(header.hex())
             cursor = next_cursor

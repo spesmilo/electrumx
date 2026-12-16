@@ -2026,7 +2026,9 @@ class ElectrumX(SessionBase):
         # offset of start_height to make them relative to this buffer. (The
         # original code assumed offsets from height 0, which only works for
         # fixed-size headers; it mis-splits variable-length headers.)
-        base = self.db.header_offset(start_height)
+        # Coins that store header offsets have none for a start_height
+        # more than one above the tip.
+        base = self.db.header_offset(start_height) if headers else 0
         cursor = 0
         height = start_height
         while cursor < len(headers):

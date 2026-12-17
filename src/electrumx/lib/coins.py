@@ -1077,6 +1077,21 @@ class LitecoinRegtest(LitecoinTestnet):
     TX_COUNT_HEIGHT = 1
 
 
+class MazaCoin(Coin):
+    NAME = "MazaCoin"
+    SHORTNAME = "MAZA"
+    NET = "mainnet"
+    DESERIALIZER = lib_tx.DeserializerSegWit
+    P2PKH_VERBYTE = bytes.fromhex("32")
+    P2SH_VERBYTES = (bytes.fromhex("09"),)
+    GENESIS_HASH = ('00000c7c73d8ce604178dae13f0fc6ec'
+                    '0be3275614366d44b1b4b5c6e238c60c')
+    TX_COUNT = 6510959
+    TX_COUNT_HEIGHT = 4514864
+    TX_PER_BLOCK = 2
+    RPC_PORT = 12832
+
+
 class BitcoinCashRegtest(BitcoinTestnetMixin, Coin):
     NAME = "BitcoinCash"
     NET = "regtest"

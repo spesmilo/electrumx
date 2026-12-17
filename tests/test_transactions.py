@@ -11,7 +11,7 @@ from binascii import unhexlify
 
 import pytest
 
-from electrumx.lib.coins import Coin, Namecoin
+from electrumx.lib.coins import Argentum, Coin, Namecoin
 from electrumx.lib.hash import hash_to_hex_str
 from electrumx.lib.script import OpCodes, Script
 
@@ -115,3 +115,28 @@ def test_transaction_alts(transaction_details_altcoin):
                 normalized_name_op_script.append(OpCodes.OP_DROP)
                 normalized_name_op_script.append(OpCodes.OP_RETURN)
                 assert coin.name_hashX_from_script(tx_pks) == Coin.hashX_from_script(normalized_name_op_script)
+
+
+# argentum: also make the checks that the Bitcoin test makes and the altcoin test does not.
+transactions_argentum = [t for t in transactions_alts if issubclass(t[0], Argentum)]
+
+
+@pytest.mark.parametrize("coin, tx_info", transactions_argentum)
+def test_transaction_argentum(coin, tx_info):
+    tx, vsize = coin.DESERIALIZER(unhexlify(tx_info['hex']), 0).read_tx_and_vsize()
+    assert tx_info['hash'] == hash_to_hex_str(tx.wtxid_rev)
+    assert tx_info['version'] == tx.version
+    assert tx_info['vsize'] == vsize
+    # A transaction without segwit data is read as a Tx, which has no witness field.
+    witness = getattr(tx, 'witness', None)
+    for i, vin in enumerate(tx_info['vin']):
+        if witness is None:
+            assert 'txinwitness' not in vin
+        else:
+            assert vin.get('txinwitness', []) == [x.hex() for x in witness[i]]
+
+
+# No argentum transaction has segwit data yet, so read Bitcoin's with argentum's deserializer.
+@pytest.mark.parametrize("tx_info", [t[1] for t in transactions_bitcoin])
+def test_argentum_reads_bitcoin_transactions(tx_info):
+    test_transaction_bitcoin((Argentum, tx_info))

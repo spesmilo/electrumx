@@ -41,7 +41,7 @@ class Storage:
 
     @classmethod
     def import_module(cls) -> None:
-        '''Import the DB engine module.'''
+        '''Import the DB engine module. Raises ImportError if it is not installed.'''
         raise NotImplementedError
 
     def open(self, name: str, create: bool):
@@ -94,7 +94,7 @@ class LevelDB(Storage):
         try:
             import plyvel
         except ImportError as e:
-            raise Exception(f"{e}. For the leveldb DB-backend, you should install ElectrumX with the [leveldb] pip extra.") from e
+            raise ImportError(f"{e}. For the leveldb DB-backend, you should install ElectrumX with the [leveldb] pip extra.") from e
 
         cls.module = plyvel
 
@@ -143,12 +143,12 @@ class RocksDB(Storage):
         try:
             import rocksdb
         except ImportError as e:
-            raise Exception(f"{e}. For the rocksdb DB-backend, you should install ElectrumX with the [rocksdb] pip extra.") from e
+            raise ImportError(f"{e}. For the rocksdb DB-backend, you should install ElectrumX with the [rocksdb] pip extra.") from e
         cls.module = rocksdb
 
     def open(self, name, create):
         mof = 512 if self.for_sync else 128
-        # Use snappy compression (the default)
+        # Compression is left at the default of the RocksDB library in use
         options = self.module.Options(create_if_missing=create,
                                       use_fsync=True,
                                       target_file_size_base=33554432,

@@ -76,7 +76,7 @@ You will need to install one of:
 
 + `rocksdb-ng <https://pypi.org/project/rocksdb-ng>`_ for RocksDB
 
-  (Should work with RocksDB versions 8-10)
+  (Should work with RocksDB versions 8-11)
 
   ``apt install librocksdb-dev build-essential pkg-config``
 

@@ -148,7 +148,7 @@ class RocksDB(Storage):
 
     def open(self, name, create):
         mof = 512 if self.for_sync else 128
-        # Use snappy compression (the default)
+        # Compression is left at the default of the RocksDB library in use
         options = self.module.Options(create_if_missing=create,
                                       use_fsync=True,
                                       target_file_size_base=33554432,

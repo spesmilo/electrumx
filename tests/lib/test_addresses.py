@@ -75,6 +75,14 @@ addresses = [
      "8687b01c03f47615226bdf54443f172d8eb523c6", "318a000ccf626685c8c213"),
     (coins.GravityZeroCoin, "GJPaFtL7ffbFPQKbPoLn2PvgajQ48QGo67",
      "05fc7b8c8ba198dedb4d14223aeb709436373d6b", "bd8fa7f0c7b50b023ac0c6"),
+    (coins.Argentum, "AVcts7P8CYs7VAwyrNTy8QTDLPoyBkJdrz",
+     "97df0899eebf29bf2bf40d4a1de3bae265690374", "1a29d1143a8198ac543033"),
+    (coins.ArgentumTestnet, "cjfszef71xsNLwZqzXsq6qYYwX1hbTV9gB",
+     "cf9eff86511c657abdc9f88e725a281c3ef43be8", "17fa47e7442c10c01c2e5f"),
+    (coins.Argentum, "3DicS6C8JZm59RsrgXr56iVHzYdQngiehV",
+     "83eebb7d79aa1d388e3b0ac65b98ac580c4da01a", "6f162311525e68c198ec62"),
+    (coins.ArgentumTestnet, "2JrZzcxjrEaZQokPiAJoPqfJGArn2xGCVaa",
+     "83eebb7d79aa1d388e3b0ac65b98ac580c4da01a", "6f162311525e68c198ec62"),
 ]
 
 

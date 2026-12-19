@@ -1,0 +1,50 @@
+{
+  "in_active_chain": true,
+  "txid": "b2b0769471b90dbb2c2efea7865022a5cf3aaf7cdf3503d1a6a12330fb0ae213",
+  "hash": "b2b0769471b90dbb2c2efea7865022a5cf3aaf7cdf3503d1a6a12330fb0ae213",
+  "version": 2,
+  "size": 225,
+  "vsize": 225,
+  "weight": 900,
+  "locktime": 116,
+  "vin": [
+    {
+      "txid": "6692fecf824e33368271adbe850d5a7cdbd99182a954f1f23fc83d18c1c8f620",
+      "vout": 0,
+      "scriptSig": {
+        "asm": "3044022046c3e370f661ca4b860b2a0e02a723168e5c43beb0cdee920d599f40a5b28ca902205dc27824b3e86e01c9bcff05d83a12b882586716bc860d2be1e93b5a31d2d93e[ALL] 0372bb72346a5d6150c5edbf651aabc8d3ca703a2abc1fc80680e3bb27a92246d2",
+        "hex": "473044022046c3e370f661ca4b860b2a0e02a723168e5c43beb0cdee920d599f40a5b28ca902205dc27824b3e86e01c9bcff05d83a12b882586716bc860d2be1e93b5a31d2d93e01210372bb72346a5d6150c5edbf651aabc8d3ca703a2abc1fc80680e3bb27a92246d2"
+      },
+      "sequence": 4294967294
+    }
+  ],
+  "vout": [
+    {
+      "value": 49909992,
+      "n": 0,
+      "scriptPubKey": {
+        "asm": "OP_DUP OP_HASH160 ac639b89c2914d5c558f2f2dea5d8cff42ca424d OP_EQUALVERIFY OP_CHECKSIG",
+        "desc": "addr(cgTbCQYNEFFqsZecPJivcv1ktKiwQPEdQR)#87mnc7ss",
+        "hex": "76a914ac639b89c2914d5c558f2f2dea5d8cff42ca424d88ac",
+        "address": "cgTbCQYNEFFqsZecPJivcv1ktKiwQPEdQR",
+        "type": "pubkeyhash"
+      }
+    },
+    {
+      "value": 50000000,
+      "n": 1,
+      "scriptPubKey": {
+        "asm": "OP_DUP OP_HASH160 0a97b540f44c8bed7ee8db46bcaf4ff542453bb8 OP_EQUALVERIFY OP_CHECKSIG",
+        "desc": "addr(cRi69LGUTtj1jQFxnrzLawG56AKTW2RSfH)#cfshfv2n",
+        "hex": "76a9140a97b540f44c8bed7ee8db46bcaf4ff542453bb888ac",
+        "address": "cRi69LGUTtj1jQFxnrzLawG56AKTW2RSfH",
+        "type": "pubkeyhash"
+      }
+    }
+  ],
+  "hex": "020000000120f6c8c1183dc83ff2f154a98291d9db7c5a0d85bead718236334e82cffe9266000000006a473044022046c3e370f661ca4b860b2a0e02a723168e5c43beb0cdee920d599f40a5b28ca902205dc27824b3e86e01c9bcff05d83a12b882586716bc860d2be1e93b5a31d2d93e01210372bb72346a5d6150c5edbf651aabc8d3ca703a2abc1fc80680e3bb27a92246d2feffffff02e890f902000000001976a914ac639b89c2914d5c558f2f2dea5d8cff42ca424d88ac80f0fa02000000001976a9140a97b540f44c8bed7ee8db46bcaf4ff542453bb888ac74000000",
+  "blockhash": "00001394ee00cbf38f643879b9de6c3d66ba262ba78c85154cdbf7126b5364ef",
+  "confirmations": 7,
+  "time": 1796964598,
+  "blocktime": 1796964598
+}

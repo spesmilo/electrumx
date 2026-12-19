@@ -1337,24 +1337,30 @@ class DashRegtest(DashTestnet):
 
 
 class Argentum(AuxPowMixin, Coin):
-    NAME = "Argentum"
+    NAME = "argentum"
     SHORTNAME = "ARG"
     NET = "mainnet"
     P2PKH_VERBYTE = bytes.fromhex("17")
     GENESIS_HASH = ('88c667bc63167685e4e4da058fffdfe8'
                     'e007e5abffd6855de52ad59df7bb0bb2')
-    TX_COUNT = 2263089
-    TX_COUNT_HEIGHT = 2050260
-    TX_PER_BLOCK = 2000
+    DESERIALIZER = lib_tx.DeserializerAuxPowSegWit
+    TX_COUNT = 8149700
+    TX_COUNT_HEIGHT = 7450000
+    TX_PER_BLOCK = 1
     RPC_PORT = 13581
+    REORG_LIMIT = 3840  # same as MIN_BLOCKS_TO_KEEP in argentum: 2 days of 45 s blocks
+    # The largest replies to one "blockchain.block.headers" request are over the AuxPoW default
+    DEFAULT_MAX_SEND = 15_000_000
 
 
 class ArgentumTestnet(Argentum):
     SHORTNAME = "XRG"
     NET = "testnet"
-    P2PKH_VERBYTE = bytes.fromhex("6f")
-    P2SH_VERBYTES = (bytes.fromhex("c4"),)
-    REORG_LIMIT = 2000
+    P2PKH_VERBYTE = bytes.fromhex("58")
+    P2SH_VERBYTES = (bytes.fromhex("bc"),)
+    GENESIS_HASH = ('4d1ea00598e6ba14db96ca9f26327f28'
+                    '94f68bb78916b1396ce9ae6528727563')
+    RPC_PORT = 13556
 
 
 class DigiByte(Coin):

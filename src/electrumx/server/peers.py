@@ -13,7 +13,9 @@ import socket
 import ssl
 import time
 from collections import Counter, defaultdict
-from ipaddress import IPv4Address, IPv6Address
+from dataclasses import dataclass
+from ipaddress import (IPv4Address, IPv6Address, IPv4Network, IPv6Network,
+                       ip_address, ip_network)
 from typing import TYPE_CHECKING, Type, Any, Optional, Sequence
 from functools import partial
 
@@ -23,7 +25,7 @@ from aiorpcx import (Event, Notification, RPCSession, SOCKSError,
                      handler_invocation, ignore_after, sleep, NetAddress)
 from aiorpcx.jsonrpc import CodeMessageError
 
-from electrumx.lib.peer import Peer
+from electrumx.lib.peer import MAX_HOST_STR_LEN, Peer
 from electrumx.lib.util import class_logger, json_deserialize, OldTaskGroup
 from electrumx.server.session import RPCSessionWithTaskGroup
 from electrumx.server.transport import PaddedRSTransport
@@ -66,6 +68,112 @@ class PeerSession(RPCSessionWithTaskGroup):
             await handler_invocation(None, request)   # Raises
 
 
+def _normalize_host(host: str) -> str:
+    # "evil.example." is the same host as "evil.example"
+    return host.strip().lower().rstrip('.')
+
+
+def _idna_ascii(host: str) -> Optional[str]:
+    '''The ASCII (punycode) form of a non-ASCII host, or None.
+
+    Python's IDNA codec is slow on long non-ASCII input, so hosts longer than
+    MAX_HOST_STR_LEN are not encoded; no valid peer host is that long.
+    '''
+    if host.isascii() or len(host) > MAX_HOST_STR_LEN:
+        return None
+    try:
+        return host.encode('idna').decode('ascii')
+    except UnicodeError:
+        return None
+
+
+# IP networks wider than these are ignored, so one wrong entry cannot block a whole provider (or everyone)
+BLACKLIST_MIN_PREFIXLEN = {4: 16, 6: 32}
+
+
+@dataclass(frozen=True)
+class Blacklist:
+    # hostnames, '*.domain' wildcards and IP addresses
+    entries: frozenset[str] = frozenset()
+    # IP networks, e.g. '192.0.2.0/24' or '2001:db8:1:2::/64'
+    networks: tuple[IPv4Network | IPv6Network, ...] = ()
+
+    def __len__(self) -> int:
+        return len(self.entries) + len(self.networks)
+
+
+def _ip_address(text: str) -> IPv4Address | IPv6Address | None:
+    '''The IP address in text, if any. An IPv4-mapped address (::ffff:192.0.2.1) is its IPv4 address.'''
+    try:
+        ip = ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(ip, IPv6Address) and ip.ipv4_mapped:
+        return ip.ipv4_mapped
+    return ip
+
+
+def parse_blacklist(text: str) -> Blacklist:
+    '''Parse a blacklist: a JSON array of hostnames, '*.domain' wildcards, IP addresses and
+    IP networks in CIDR notation. Servers without CIDR support never match a network entry.'''
+    items = json_deserialize(text)
+    if not isinstance(items, list):
+        raise ValueError('the blacklist is not a JSON array')
+    entries, networks = set(), []
+    for entry in items:
+        if not isinstance(entry, str):
+            continue  # skipped: old servers reject lists containing them
+        entry = _normalize_host(entry)
+        if not entry:
+            continue
+        if '/' in entry:
+            try:
+                network = ip_network(entry, strict=False)
+            except ValueError:
+                continue
+            if network.prefixlen >= BLACKLIST_MIN_PREFIXLEN[network.version]:
+                networks.append(network)
+            continue
+        if (ip := _ip_address(entry)) is not None:
+            entries.add(str(ip))  # the canonical form, which is what peer.ip_addr holds
+            continue
+        entries.add(entry)
+        # A peer can announce an internationalized name in its punycode form, so also keep that
+        # form. Python's codec implements IDNA2003, which maps some characters (e.g. 'ß' to 'ss')
+        # and so would give a different domain: keep the ASCII form only if it decodes back to
+        # the entry.
+        ascii_entry = _idna_ascii(entry)
+        if ascii_entry is not None:
+            try:
+                if ascii_entry.encode('ascii').decode('idna') == entry:
+                    entries.add(ascii_entry)
+            except UnicodeError:
+                pass
+    return Blacklist(frozenset(entries), tuple(networks))
+
+
+def blacklist_matches(blacklist: Blacklist, host: str, ip_addr: Optional[str]) -> bool:
+    '''True if the host, '*.' + its last two labels, or its IP address is blacklisted,
+    or its IP address is in a blacklisted network.
+
+    A non-ASCII host is also matched in its IDNA form, which is the name it resolves
+    as: 'ſpam.example' (long s) resolves as 'spam.example'.
+    '''
+    host = _normalize_host(host)
+    hosts = [host]
+    ascii_host = _idna_ascii(host)
+    if ascii_host is not None:
+        hosts.append(_normalize_host(ascii_host))
+    for h in hosts:
+        if h in blacklist.entries or '*.' + '.'.join(h.split('.')[-2:]) in blacklist.entries:
+            return True
+    for text in (host, ip_addr):  # the host can itself be an IP address
+        if text and (ip := _ip_address(text)) is not None:
+            if str(ip) in blacklist.entries or any(ip in net for net in blacklist.networks):
+                return True
+    return False
+
+
 class PeerManager:
     '''Looks after the DB of peer network servers.
 
@@ -94,7 +202,7 @@ class PeerManager:
         self.group = OldTaskGroup()
         self.recent_peer_adds = {}  # type: dict[str, float | int]
         # refreshed
-        self.blacklist = set()
+        self.blacklist = Blacklist()
 
     def _my_clearnet_peer(self) -> Peer | None:
         '''Returns the clearnet peer representing this server, if any.'''
@@ -157,7 +265,7 @@ class PeerManager:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url) as response:
                     text = await response.text()
-            return {entry.lower() for entry in json_deserialize(text)}
+            return parse_blacklist(text)
 
         while True:
             try:
@@ -173,10 +281,7 @@ class PeerManager:
             await sleep(600)
 
     def _is_blacklisted(self, peer: Peer) -> bool:
-        host = peer.host.lower()
-        second_level_domain = '*.' + '.'.join(host.split('.')[-2:])
-        return any(item in self.blacklist
-                   for item in (host, second_level_domain, peer.ip_addr))
+        return blacklist_matches(self.blacklist, peer.host, peer.ip_addr)
 
     def _get_recent_good_peers(self) -> list[Peer]:
         cutoff = time.time() - STALE_SECS

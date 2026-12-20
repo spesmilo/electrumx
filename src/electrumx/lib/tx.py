@@ -1414,11 +1414,12 @@ class ZcashDeserializeError(ValueError):
 
 @dataclass(kw_only=True, slots=True)
 class TxZcash(Tx):
-    '''Transparent projection and public metadata for a Zcash v5 or v6 transaction.'''
+    '''Legacy transparent inputs and outputs plus public metadata for Zcash v5-v7.'''
     version_group_id: int
     consensus_branch_id: int
     expiry_height: int
     fee_adjustment: int
+    explicit_fee: Optional[int] = None  # ZIP 248, non-coinbase v7 only
 
     def serialize(self):
         raise ValueError('serializing a Zcash transparent projection is unsupported')
@@ -1430,6 +1431,7 @@ class DeserializerZcash(DeserializerEquihash):
         4: 0x892F2085,
         5: 0x26A7270A,
         6: 0xD884B698,
+        7: 0x8787A320,
     }
 
     @staticmethod
@@ -1479,30 +1481,30 @@ class DeserializerZcash(DeserializerEquihash):
                 sequence=int.from_bytes(sequence, 'little'),
             ))
 
-        outputs = []
-        output_encodings = []
-        output_count = self._zcash_varint()
-        if output_count > (self._binary_length - self.cursor) // 9:
-            raise ZcashDeserializeError('too many transparent outputs')
-        for _ in range(output_count):
-            output_start = self.cursor
-            value = int.from_bytes(self._zcash_read(8), 'little', signed=True)
-            script = self._zcash_varbytes()
-            outputs.append(TxOutput(value=value, pk_script=script))
-            output_encodings.append(self.binary[output_start:self.cursor])
-
+        outputs, outputs_digest = self._zcash_outputs()
         if inputs or outputs:
             transparent_digest = self._hash(
                 b'ZTxIdTranspaHash',
                 self._hash(b'ZTxIdPrevoutHash', b''.join(prevouts)) +
                 self._hash(b'ZTxIdSequencHash', b''.join(sequences)) +
-                self._hash(b'ZTxIdOutputsHash', b''.join(output_encodings)),
+                outputs_digest,
             )
         else:
             transparent_digest = self._hash(b'ZTxIdTranspaHash')
         return inputs, outputs, scripts, transparent_digest
 
-    def _zcash_sapling(self, version):
+    def _zcash_outputs(self):
+        outputs = []
+        output_count = self._zcash_varint()
+        if output_count > (self._binary_length - self.cursor) // 9:
+            raise ZcashDeserializeError('too many transparent outputs')
+        start = self.cursor
+        for _ in range(output_count):
+            value = int.from_bytes(self._zcash_read(8), 'little', signed=True)
+            outputs.append(TxOutput(value=value, pk_script=self._zcash_varbytes()))
+        return outputs, self._hash(b'ZTxIdOutputsHash', self.binary[start:self.cursor])
+
+    def _zcash_sapling_effects(self):
         spend_count = self._zcash_varint()
         if spend_count > (self._binary_length - self.cursor) // 96:
             raise ZcashDeserializeError('too many Sapling spends')
@@ -1511,17 +1513,24 @@ class DeserializerZcash(DeserializerEquihash):
         if output_count > (self._binary_length - self.cursor) // 756:
             raise ZcashDeserializeError('too many Sapling outputs')
         outputs = [self._zcash_read(756) for _ in range(output_count)]
+        return spends, outputs
+
+    def _zcash_sapling(self, version):
+        spends, outputs = self._zcash_sapling_effects()
         if not (spends or outputs):
             return self._hash(b'ZTxIdSaplingHash'), 0
 
         value_balance_bytes = self._zcash_read(8)
         value_balance = int.from_bytes(value_balance_bytes, 'little', signed=True)
         anchor = self._zcash_read(32) if spends else b''
-        self._zcash_read(192 * spend_count)
-        self._zcash_read(64 * spend_count)
-        self._zcash_read(192 * output_count)
+        self._zcash_read(192 * len(spends))
+        self._zcash_read(64 * len(spends))
+        self._zcash_read(192 * len(outputs))
         self._zcash_read(64)
+        digest = self._zcash_sapling_digest(version, spends, outputs, anchor, value_balance_bytes)
+        return digest, value_balance
 
+    def _zcash_sapling_digest(self, version, spends, outputs, anchor, value_balance_bytes):
         if spends:
             noncompact_person = (b'ZTxIdSSpendNHash' if version == 5
                                  else b'ZTxIdSSpendNH_v6')
@@ -1552,41 +1561,47 @@ class DeserializerZcash(DeserializerEquihash):
             output_digest = self._hash(b'ZTxIdSOutputHash', compact + memos + noncompact)
         else:
             output_digest = self._hash(b'ZTxIdSOutputHash')
-        return self._hash(b'ZTxIdSaplingHash',
-                          spend_digest + output_digest + value_balance_bytes), value_balance
+        person = b'ZTxIdSaplingH_v7' if version == 7 else b'ZTxIdSaplingHash'
+        return self._hash(person, spend_digest + output_digest + value_balance_bytes)
 
-    def _zcash_action_bundle(self, version, ironwood=False):
+    def _zcash_actions(self, ironwood):
         action_count = self._zcash_varint()
         if action_count > (self._binary_length - self.cursor) // 820:
             raise ZcashDeserializeError('too many Orchard-protocol actions')
+        actions = [self._zcash_read(820) for _ in range(action_count)]
+        flags = self._zcash_read(1) if actions else b''
+        if flags and (flags[0] & 0xf8 or (not ironwood and flags[0] & 0x04)):
+            raise ZcashDeserializeError('invalid Orchard-protocol flags')
+        return actions, flags
+
+    def _zcash_action_bundle(self, version, ironwood=False):
+        actions, flags = self._zcash_actions(ironwood)
+        balance = anchor = b''
+        if actions:
+            balance = self._zcash_read(8)
+            anchor = self._zcash_read(32)
+            self._zcash_varbytes()
+            self._zcash_read(64 * len(actions))
+            self._zcash_read(64)
+        suffix = flags + balance + (anchor if version == 5 else b'')
+        digest = self._zcash_action_digest(version, ironwood, actions, suffix)
+        return digest, int.from_bytes(balance, 'little', signed=True)
+
+    def _zcash_action_digest(self, version, ironwood, actions, suffix):
         if ironwood:
-            top_person = b'ZTxIdIronwd_H_v6'
+            top_person = b'ZTxIdIronwd_Hash' if version == 7 else b'ZTxIdIronwd_H_v6'
             compact_person = b'ZTxIdIrnActCH_v6'
             memo_person = b'ZTxIdIrnActMH_v6'
             noncompact_person = b'ZTxIdIrnActNH_v6'
-        elif version == 5:
-            top_person = b'ZTxIdOrchardHash'
-            compact_person = b'ZTxIdOrcActCHash'
-            memo_person = b'ZTxIdOrcActMHash'
-            noncompact_person = b'ZTxIdOrcActNHash'
         else:
-            top_person = b'ZTxIdOrchardH_v6'
+            top_person = {5: b'ZTxIdOrchardHash', 6: b'ZTxIdOrchardH_v6',
+                          7: b'ZTxIdOrchardH_v7'}[version]
             compact_person = b'ZTxIdOrcActCHash'
             memo_person = b'ZTxIdOrcActMHash'
             noncompact_person = b'ZTxIdOrcActNHash'
 
-        if not action_count:
-            return self._hash(top_person), 0
-        actions = [self._zcash_read(820) for _ in range(action_count)]
-        flags_and_balance = self._zcash_read(9)
-        flags = flags_and_balance[0]
-        if flags & 0xf8 or (not ironwood and flags & 0x04):
-            raise ZcashDeserializeError('invalid Orchard-protocol flags')
-        value_balance = int.from_bytes(flags_and_balance[1:], 'little', signed=True)
-        anchor = self._zcash_read(32)
-        self._zcash_varbytes()
-        self._zcash_read(64 * action_count)
-        self._zcash_read(64)
+        if not actions:
+            return self._hash(top_person)
 
         compact = self._hash(
             compact_person,
@@ -1600,10 +1615,7 @@ class DeserializerZcash(DeserializerEquihash):
             noncompact_person,
             b''.join(action[:32] + action[64:96] + action[724:] for action in actions),
         )
-        data = compact + memos + noncompact + flags_and_balance
-        if version == 5:
-            data += anchor
-        return self._hash(top_person, data), value_balance
+        return self._hash(top_person, compact + memos + noncompact + suffix)
 
     def _zcash_header(self):
         header_bytes = self._zcash_read(4)
@@ -1629,10 +1641,7 @@ class DeserializerZcash(DeserializerEquihash):
         consensus_branch_id = int.from_bytes(branch_id_bytes, 'little')
         locktime = int.from_bytes(self._zcash_read(4), 'little')
         expiry_height = int.from_bytes(self._zcash_read(4), 'little')
-        # This is the NU6.3/NU7 v6 layout.  NU7 does not include ZIP-233 and
-        # adds no zip233Amount field.  A format that includes ZIP-233 would need
-        # to read its 8-byte amount here, commit it to header_digest, and subtract
-        # it from fee_adjustment.  Handle such a format explicitly if deployed.
+        # NU8 keeps the NU6.3/NU7 v6 layout. ZIP 233 uses a v7 value pool delta.
         header_digest = self._hash(b'ZTxIdHeadersHash',
                                    header + version_group_id.to_bytes(4, 'little') +
                                    branch_id_bytes + locktime.to_bytes(4, 'little') +
@@ -1660,12 +1669,206 @@ class DeserializerZcash(DeserializerEquihash):
             fee_adjustment=sapling_balance + orchard_balance + ironwood_balance,
         )
 
+    # ZIP 248 bundle types. Only variant 0 is defined in NU8.
+    _TRANSPARENT, _COINBASE, _SAPLING, _ORCHARD, _IRONWOOD, _FEE, _ZIP233 = range(7)
+
+    def _v7_types(self, count, last_supported):
+        previous = -1
+        for _ in range(count):
+            kind = self._zcash_varint()
+            variant = self._zcash_varint()
+            if kind <= previous:
+                raise ZcashDeserializeError('v7 bundle types must strictly increase')
+            if kind > last_supported or variant != 0:
+                raise ZcashDeserializeError(f'unsupported v7 bundle ({kind}, {variant})')
+            previous = kind
+            yield kind
+
+    def _v7_bundles(self):
+        # Bound each reader to its declared payload, even in a multi-tx block.
+        bundles = {}
+        for kind in self._v7_types(self._zcash_varint(), self._IRONWOOD):
+            size = self._zcash_varint()
+            if size > 2_000_000:  # MAX_BLOCK_BYTES
+                raise ZcashDeserializeError('oversized v7 bundle')
+            bundles[kind] = DeserializerZcash(self._zcash_read(size))
+        return bundles
+
+    def _v7_sighash_info(self):
+        if self._zcash_varbytes() != b'\x00':
+            raise ZcashDeserializeError('invalid NU8 sighashInfo')
+
+    def _v7_signature(self):
+        self._v7_sighash_info()
+        self._zcash_read(64)
+
+    def _v7_transparent(self, auth):
+        inputs = []
+        prevouts = []
+        sequences = []
+        for _ in range(self._zcash_varint()):
+            prevout = self._zcash_read(36)
+            sequence = self._zcash_read(4)
+            prevouts.append(prevout)
+            sequences.append(sequence)
+            inputs.append(TxInput(
+                prev_txid_rev=prevout[:32],
+                prev_idx=int.from_bytes(prevout[32:], 'little'),
+                script=b'',
+                sequence=int.from_bytes(sequence, 'little'),
+            ))
+        outputs, outputs_digest = self._zcash_outputs()
+
+        # Both count prefixes belong to the PQ digest, even for empty lists.
+        # Legacy outputs precede all PQ outputs in the shared outpoint space.
+        # Keeping only legacy inputs and outputs preserves every indexed vout.
+        pq_start = self.cursor
+        pq_inputs = self._zcash_varint()
+        self._zcash_read(40 * pq_inputs)  # outpoint and sequence
+        pq_outputs = self._zcash_varint()
+        for _ in range(pq_outputs):
+            output = self._zcash_read(42)
+            if output[8:10] != b'\x00\x01':  # format 0, Bonsai
+                raise ZcashDeserializeError('unsupported NU8 PQ output')
+        pq_digest = self._hash(b'ZTxIdPqTrnspHash', self.binary[pq_start:self.cursor])
+        if not (inputs or outputs or pq_inputs or pq_outputs):
+            raise ZcashDeserializeError('empty v7 transparent bundle')
+
+        has_inputs = bool(inputs or pq_inputs)
+        if has_inputs != (auth is not None):
+            raise ZcashDeserializeError('v7 transparent authorization mismatch')
+        locktime = self._zcash_read(4) if has_inputs else b''
+        if auth is not None:
+            for txin in inputs:
+                auth._v7_sighash_info()
+                txin.script = auth._zcash_varbytes()
+            for _ in range(pq_inputs):
+                auth._v7_sighash_info()
+                auth._zcash_varbytes()
+
+        digest = self._hash(
+            b'ZTxIdTranspaH_v7',
+            self._hash(b'ZTxIdPrevoutHash', b''.join(prevouts)) +
+            self._hash(b'ZTxIdSequencHash', b''.join(sequences)) +
+            outputs_digest + pq_digest + locktime,
+        )
+        return inputs, outputs, int.from_bytes(locktime, 'little'), digest
+
+    def _v7_coinbase(self):
+        self._zcash_read(12)  # block height and subsidy
+        last_id = -1
+        for _ in range(self._zcash_varint()):
+            lockbox_id = self._zcash_varint()
+            if lockbox_id <= last_id:
+                raise ZcashDeserializeError('unordered v7 lockbox deposits')
+            last_id = lockbox_id
+            self._zcash_read(8)
+        if len(self._zcash_varbytes()) > 94:
+            raise ZcashDeserializeError('oversized v7 coinbase data')
+        count = self._zcash_varint()
+        if count:
+            signals = self._zcash_read(count * 2)[::2]
+            if any(a >= b for a, b in zip(signals, signals[1:])):
+                raise ZcashDeserializeError('unordered v7 miner signals')
+            self._zcash_read(16)  # poll digest
+        return self._hash(b'ZTxIdCoinbasHash', self.binary)
+
+    def _v7_shielded(self, kind, auth):
+        if auth is None:
+            raise ZcashDeserializeError('missing v7 shielded authorization')
+        if kind == self._SAPLING:
+            spends, outputs = self._zcash_sapling_effects()
+            if not (spends or outputs):
+                raise ZcashDeserializeError('empty v7 Sapling bundle')
+            if spends:
+                auth._zcash_read(32 + 192 * len(spends))  # anchor and spend proofs
+            for _ in spends:
+                auth._v7_signature()
+            auth._zcash_read(192 * len(outputs))
+            digest = self._zcash_sapling_digest(7, spends, outputs, b'', b'')
+        else:
+            ironwood = kind == self._IRONWOOD
+            actions, flags = self._zcash_actions(ironwood)
+            if not actions:
+                raise ZcashDeserializeError('empty v7 Orchard-protocol bundle')
+            auth._zcash_read(32)  # anchor
+            if len(auth._zcash_varbytes()) != 2720 + 2272 * len(actions):
+                raise ZcashDeserializeError('invalid v7 Orchard-protocol proof length')
+            for _ in actions:
+                auth._v7_signature()
+            digest = self._zcash_action_digest(7, ironwood, actions, flags)
+        auth._v7_signature()  # binding signature
+        return digest
+
+    def _read_v7(self, start, version_group_id):
+        branch_id = self._zcash_read(4)
+        if branch_id == bytes(4):
+            raise ZcashDeserializeError('zero v7 consensus branch ID')
+        expiry_height = int.from_bytes(self._zcash_read(4), 'little')
+        header_digest = self._hash(b'ZTxIdHeadersH_v7', self.binary[start:self.cursor])
+
+        # ZIP 248 hashes the encoded entries without the map count.
+        count = self._zcash_varint()
+        delta_start = self.cursor
+        deltas = {}
+        for kind in self._v7_types(count, self._ZIP233):
+            value = int.from_bytes(self._zcash_read(8), 'little', signed=True)
+            if not value:
+                raise ZcashDeserializeError('zero v7 value pool delta')
+            deltas[kind] = value
+        deltas_digest = self._hash(b'ZTxIdVPDeltaHash', self.binary[delta_start:self.cursor])
+
+        effects = self._v7_bundles()
+        auth = self._v7_bundles()
+        if auth.keys() - effects.keys() or self._COINBASE in auth:
+            raise ZcashDeserializeError('unexpected v7 authorization')
+        if any(kind < self._FEE and kind not in effects for kind in deltas):
+            raise ZcashDeserializeError('v7 value pool delta without effects')
+        coinbase = self._COINBASE in effects
+        if coinbase and self._TRANSPARENT in auth:
+            raise ZcashDeserializeError('transparent inputs in v7 coinbase')
+        fee_delta = deltas.get(self._FEE, 0)
+        if (coinbase and fee_delta < 0) or (not coinbase and fee_delta > 0):
+            raise ZcashDeserializeError('invalid v7 fee delta')
+        if deltas.get(self._ZIP233, 0) > 0:
+            raise ZcashDeserializeError('invalid ZIP 233 delta')
+
+        inputs, outputs, locktime = [], [], 0
+        tagged = bytearray()
+        for kind, bundle in effects.items():
+            authorization = auth.get(kind)
+            if kind == self._TRANSPARENT:
+                inputs, outputs, locktime, digest = bundle._v7_transparent(authorization)
+            elif kind == self._COINBASE:
+                digest = bundle._v7_coinbase()
+            else:
+                digest = bundle._v7_shielded(kind, authorization)
+            for reader in (bundle, authorization):
+                if reader is not None and reader.cursor != len(reader.binary):
+                    raise ZcashDeserializeError('trailing bytes in v7 bundle')
+            # All supported (type, variant) tags are single-byte CompactSizes.
+            tagged.extend((kind, 0))
+            tagged.extend(digest)
+
+        effects_digest = self._hash(b'ZTxIdEffBnd_Hash', tagged)
+        txid = self._hash(b'ZcashTxHash_' + branch_id,
+                          header_digest + deltas_digest + effects_digest)
+        return TxZcash(
+            version=7, version_group_id=version_group_id,
+            consensus_branch_id=int.from_bytes(branch_id, 'little'),
+            expiry_height=expiry_height, locktime=locktime,
+            inputs=inputs, outputs=outputs, txid_rev=txid, wtxid_rev=txid,
+            fee_adjustment=0, explicit_fee=None if coinbase else -fee_delta,
+        )
+
     def read_tx(self):
         orig_start = self.cursor
         header, version, overwintered, version_group_id = self._zcash_header()
 
         if overwintered and version in (5, 6):
             return self._read_v5_or_v6(version, header, version_group_id)
+        if overwintered and version == 7:
+            return self._read_v7(orig_start, version_group_id)
 
         is_overwinter_v3 = overwintered and version == 3
         is_sapling_v4 = overwintered and version == 4

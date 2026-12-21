@@ -1447,6 +1447,24 @@ class DeserializerSimplicity(Deserializer):
         return tx
 
 
+class DeserializerBitVault(DeserializerSegWit):
+    '''BitVault block headers are the 80-byte Bitcoin header followed by
+    hashPoH (32 bytes), nPoHIterations (4 bytes) and a compact-size list of
+    32-byte parent block hashes.  The block hash is double SHA256 of the
+    whole header.  Blocks end with a validator signature after the
+    transactions, which read_tx_block leaves unread.'''
+
+    def read_header(self, static_header_size):
+        '''Return the block header bytes'''
+        start = self.cursor
+        self.cursor += static_header_size + 32 + 4
+        parent_count = self._read_varint()
+        self.cursor += 32 * parent_count
+        header_end = self.cursor
+        self.cursor = start
+        return self._read_nbytes(header_end - start)
+
+
 class DeserializerPrimecoin(Deserializer):
     def read_header(self, static_header_size):
         '''Return the block header bytes'''

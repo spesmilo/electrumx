@@ -2641,6 +2641,9 @@ class Groestlcoin(Coin):
     NAME = "Groestlcoin"
     SHORTNAME = "GRS"
     NET = "mainnet"
+    CRASH_CLIENT_VER = (3, 2, 3)
+    MIN_REQUIRED_DAEMON_VERSION = "31.0"
+    REQUIRED_DAEMON_INDEXES = ("txindex", "txospenderindex",)
     P2PKH_VERBYTE = bytes.fromhex("24")
     GENESIS_HASH = ('00000ac5927c594d49cc0bdb81759d0d'
                     'a8297eb614683d3acb62f0703b639023')
@@ -2656,6 +2659,17 @@ class Groestlcoin(Coin):
         'glzyzqiulwclsowniyjeg5tspdojfgiiizbpnepcxoswqkmsjzlkucqd.onion t',
         'jcv7kwu3gopzxp3r2ve43m6nahrxzc426hif4o3a2vt7wl4xq6tg3xqd.onion t',
     ]
+
+    @classmethod
+    def warn_old_client_on_tx_broadcast(cls, client_ver):
+        if client_ver < (3, 3, 3):
+            return ('<br/><br/>'
+                    'Your transaction was successfully broadcast.<br/><br/>'
+                    'However, you are using a VULNERABLE version of Electrum-GRS.<br/>'
+                    'Download the new version from the usual place:<br/>'
+                    'https://www.groestlcoin.org/groestlcoin-electrum-wallet/'
+                    '<br/><br/>')
+        return False
 
     def grshash(data):
         import groestlcoin_hash

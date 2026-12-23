@@ -87,7 +87,7 @@ class Env(EnvBase):
         self.max_sessions = self.sane_max_sessions()
         self.cost_soft_limit = self.integer('COST_SOFT_LIMIT', 1000)
         self.cost_hard_limit = self.integer('COST_HARD_LIMIT', 10000)
-        self.bw_unit_cost = self.integer('BANDWIDTH_UNIT_COST', 5000)
+        self.bw_unit_cost = self.integer('BANDWIDTH_UNIT_COST', self.coin.DEFAULT_BANDWIDTH_UNIT_COST)
         self.initial_concurrent = self.integer('INITIAL_CONCURRENT', 10)
         self.request_sleep = self.integer('REQUEST_SLEEP', 2500)
         self.request_timeout = self.integer('REQUEST_TIMEOUT', 30)

@@ -63,6 +63,7 @@ uvloop = [
     "uvloop>=0.14",
 ]
 # For various altcoins
+scrypt = ["scrypt>=0.9.4", ]
 blake256 = ["blake256>=0.1.1", ]
 crypto = ["pycryptodomex>=3.8.1", ]
 groestl = ["groestlcoin-hash>=1.0.1", ]

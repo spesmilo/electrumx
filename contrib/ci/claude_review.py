@@ -49,7 +49,7 @@ REFERENCE_SOURCES = (
 )
 
 CLAUDE_TIMEOUT_SECONDS = 100 * 60
-CLAUDE_MODEL = "claude-opus-5-5"
+CLAUDE_MODEL = "claude-opus-5-6"
 # ultracode: xhigh effort, and Claude orchestrates subagents via the Workflow tool
 CLAUDE_EFFORT = "ultracode"
 CLAUDE_SETTINGS = {

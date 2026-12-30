@@ -46,11 +46,13 @@ import electrumx.lib.tx as lib_tx
 from electrumx.lib.tx import Tx
 import electrumx.lib.tx_dash as lib_tx_dash
 import electrumx.lib.tx_axe as lib_tx_axe
+from electrumx.lib.tx_verge import DeserializerVerge
 import electrumx.server.block_processor as block_proc
 import electrumx.server.daemon as daemon
 from electrumx.server.session import (ElectrumX, DashElectrumX,
                                       SmartCashElectrumX, AuxPoWElectrumX,
                                       NameIndexElectrumX, NameIndexAuxPoWElectrumX)
+from electrumx.server.verge import VergeBlockProcessor, VergeDaemon, VergeElectrumX
 
 
 @dataclass(slots=True)
@@ -717,8 +719,9 @@ class Verge(Coin):
     NAME = "Verge"
     SHORTNAME = "XVG"
     NET = "mainnet"
-    P2PKH_VERBYTE = bytes.fromhex("30")
-    P2SH_VERBYTES = [bytes.fromhex("33")]
+    VALUE_PER_COIN = 1_000_000
+    P2PKH_VERBYTE = bytes((30,))
+    P2SH_VERBYTES = (bytes((33,)),)
     GENESIS_HASH = ('00000fc63692467faeb20cdb3b53200d'
                     'c601d75bdfa1001463304cc790d77278')
     RPC_PORT = 20102
@@ -729,13 +732,145 @@ class Verge(Coin):
     TX_COUNT = 500000
     TX_COUNT_HEIGHT = 3082138
     TX_PER_BLOCK = 1
-    DESERIALIZER = lib_tx.DeserializerVerge
+    STATIC_BLOCK_HEADERS = False
+    DESERIALIZER = DeserializerVerge
+    DAEMON = VergeDaemon
+    SESSIONCLS = VergeElectrumX
+    BLOCK_PROCESSOR = VergeBlockProcessor
+    STEALTHPQ_HEIGHT = 9_759_120
+
+    POS_VERSION_BIT = 1 << 15
+    POS_HEADER_SIZE = 112
+    POS_ACTIVATION_HEIGHT = 9_780_000
+    PQ_HRPS = ('vergeqx', 'xvgpq')
+    ALL_PQ_HRPS = ('vergeqx', 'vergeqxtest', 'vergeqxreg',
+                   'xvgpq', 'xvgtpq', 'xvgrpq')
+    DEFAULT_MAX_SEND = 16_100_000
+
+    @classmethod
+    def max_fetch_blocks(cls, height):
+        # Bound a sudden transition from small PoW blocks to 8 MB PoS blocks.
+        if height >= cls.POS_ACTIVATION_HEIGHT:
+            return 8
+        return min(super().max_fetch_blocks(height),
+                   cls.POS_ACTIVATION_HEIGHT - height)
+
+    @classmethod
+    def pay_to_address_script(cls, address):
+        prefix = address.lower().rpartition('1')[0]
+        if prefix not in cls.ALL_PQ_HRPS:
+            return super().pay_to_address_script(address)
+        payload = cls._decode_pq_address(address)
+        if len(payload) == 32:
+            opcode, key_id = 0x53, payload
+        elif len(payload) == 33 and payload[0] == 1:
+            opcode, key_id = 0x54, payload[1:]
+        else:
+            raise CoinError('invalid Verge PQ address payload')
+        if not any(key_id):
+            raise CoinError('null Verge PQ address identifier')
+        # Native Verge scripts, not SegWit witness programs.
+        return bytes((opcode, 32)) + key_id + b'\xb3'
+
+    @classmethod
+    def _decode_pq_address(cls, address):
+        '''Decode Core's network-scoped, non-witness Bech32m payload.'''
+        if (len(address) > 90 or any(not 33 <= ord(c) <= 126 for c in address)
+                or (address != address.lower() and address != address.upper())):
+            raise CoinError('invalid Verge PQ address encoding')
+        prefix, _, encoded = address.lower().rpartition('1')
+        if prefix not in cls.PQ_HRPS or len(encoded) < 6:
+            raise CoinError('invalid Verge PQ address network or length')
+        charset = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
+        words = [charset.find(c) for c in encoded]
+        if any(word < 0 for word in words):
+            raise CoinError('invalid Verge PQ address character')
+        expanded = ([ord(c) >> 5 for c in prefix] + [0]
+                    + [ord(c) & 31 for c in prefix] + words)
+        # BIP 350 checksum; Verge's payload has no witness-version prefix.
+        checksum = 1
+        generators = (0x3b6a57b2, 0x26508e6d, 0x1ea119fa,
+                      0x3d4233dd, 0x2a1462b3)
+        for word in expanded:
+            top = checksum >> 25
+            checksum = ((checksum & 0x1ffffff) << 5) ^ word
+            for bit, generator in enumerate(generators):
+                if top & (1 << bit):
+                    checksum ^= generator
+        if checksum != 0x2bc830a3:
+            raise CoinError('invalid Verge PQ Bech32m checksum')
+        result = bytearray()
+        accumulator = bits = 0
+        for word in words[:-6]:
+            accumulator = ((accumulator << 5) | word) & 0xfff
+            bits += 5
+            if bits >= 8:
+                bits -= 8
+                result.append((accumulator >> bits) & 255)
+        if bits >= 5 or (accumulator << (8 - bits)) & 255:
+            raise CoinError('invalid Verge PQ address padding')
+        return bytes(result)
+
+    @classmethod
+    def _is_pos_header(cls, header):
+        if len(header) < cls.BASIC_HEADER_SIZE:
+            raise CoinError('truncated Verge block header')
+        version, = struct.unpack_from('<I', header)
+        bits, = struct.unpack_from('<I', header, 72)
+        # Legacy PoW may set the marker bit; Core also requires zero nBits.
+        return bool(version & cls.POS_VERSION_BIT) and bits == 0
+
+    @classmethod
+    def block_header(cls, block, height):
+        '''Return an 80-byte PoW header or a 112-byte PoS header.'''
+        size = (cls.POS_HEADER_SIZE if cls._is_pos_header(block)
+                else cls.BASIC_HEADER_SIZE)
+        if len(block) < size:
+            raise CoinError('truncated Verge block header')
+        return block[:size]
 
     @classmethod
     def header_hash_rev(cls, header):
         '''Given a header return the hash.'''
+        if cls._is_pos_header(header):
+            if len(header) != cls.POS_HEADER_SIZE:
+                raise CoinError('invalid Verge PoS header length')
+            return double_sha256(header)
+        if len(header) != cls.BASIC_HEADER_SIZE:
+            raise CoinError('invalid Verge PoW header length')
         import scrypt
         return scrypt.hash(header, header, 1024, 1, 1, 32)
+
+
+class VergeTestnet(Verge):
+    NET = 'testnet'
+    STEALTHPQ_HEIGHT = 1
+    P2PKH_VERBYTE = bytes((115,))
+    P2SH_VERBYTES = (bytes((198,)),)
+    GENESIS_HASH = ('000005e0bb94e3a30a565d1a14ad95a18'
+                    '9d47ca45c5bbbe48ee7a32eab8cb980')
+    RPC_PORT = 20104
+    PEERS = ['testnet.electrum-verge.cloud s51002 t51001']
+    TX_COUNT = 1
+    TX_COUNT_HEIGHT = 0
+    POS_ACTIVATION_HEIGHT = 5000
+    PQ_HRPS = ('vergeqxtest', 'xvgtpq')
+
+
+class VergeRegtest(Verge):
+    NET = 'regtest'
+    STEALTHPQ_HEIGHT = 1
+    P2PKH_VERBYTE = bytes((111,))
+    P2SH_VERBYTES = (bytes((196,)),)
+    GENESIS_HASH = ('65b4e101cacf3e1e4f3a9237e3a74ffd'
+                    '1186e595d8b78fa8ea22c21ef5bf9347')
+    RPC_PORT = 18334
+    PEERS = []
+    TX_COUNT = 1
+    TX_COUNT_HEIGHT = 0
+    # Regtest activation is configurable; bound every fetch on this network.
+    POS_ACTIVATION_HEIGHT = 0
+    PQ_HRPS = ('vergeqxreg', 'xvgrpq')
 
 
 class HOdlcoin(Coin):

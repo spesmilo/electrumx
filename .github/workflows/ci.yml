@@ -49,7 +49,7 @@ jobs:
           pip install Sphinx
           # e-x itself
           # - install both leveldb and rocksdb bindings
-          pip install ".[leveldb,rocksdb]"
+          pip install ".[leveldb,rocksdb,scrypt]"
           # hashes and other altcoin-specific stuff
           pip install tribushashm
           pip install blake256

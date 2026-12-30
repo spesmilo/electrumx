@@ -43,7 +43,6 @@ def _does_coin_require_testcase(coin: Coin) -> bool:
     if coin in [
         coins.BitcoinCash,
         coins.Viacoin,
-        coins.Argentum,
         coins.FairCoin,
         coins.Einsteinium,
         coins.Crown,
@@ -106,3 +105,12 @@ def test_block(block_details):
 
 def test_all_coins_are_covered():
     assert coin_classes_all - coin_classes_tested == set()
+
+
+# The genesis hash of each argentum network must be the hash of its genesis block, as the node gave it.
+@pytest.mark.parametrize("coin, net", [(coins.Argentum, "mainnet"), (coins.ArgentumTestnet, "testnet")])
+def test_argentum_genesis_hash(coin, net):
+    with open(os.path.join(BLOCKS_DIR, f"argentum_{net}_0.json")) as f:
+        block_info = json.load(f)
+    assert block_info['height'] == 0
+    assert coin.GENESIS_HASH == block_info['hash']

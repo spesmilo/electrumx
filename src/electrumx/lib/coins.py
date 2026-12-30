@@ -3831,3 +3831,26 @@ class FerriteTestnet(Ferrite):
         'enode2.ferritecoin.org s t',
         'enode3.ferritecoin.org s t',
     ]
+
+
+class BitVault(Coin):
+    NAME = "BitVault"
+    SHORTNAME = "BVT"
+    NET = "mainnet"
+    P2PKH_VERBYTE = bytes.fromhex("32")
+    P2SH_VERBYTES = (bytes.fromhex("6e"),)
+    WIF_BYTE = bytes.fromhex("b0")
+    GENESIS_HASH = ('a895abd339dd3ff5e777f92ca892ec24'
+                    'f566e73da08779eb82264cd146bd06db')
+    DESERIALIZER = lib_tx.DeserializerBitVault
+    STATIC_BLOCK_HEADERS = False
+    TX_COUNT = 43812
+    TX_COUNT_HEIGHT = 43076
+    TX_PER_BLOCK = 1
+    RPC_PORT = 14022
+
+    @classmethod
+    def block_header(cls, block, height):
+        '''Return the block header bytes'''
+        deserializer = cls.DESERIALIZER(block)
+        return deserializer.read_header(cls.BASIC_HEADER_SIZE)

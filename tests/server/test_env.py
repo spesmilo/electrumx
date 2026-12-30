@@ -9,6 +9,7 @@ import pytest
 from aiorpcx import Service, NetAddress
 from electrumx.server.env import Env, ServiceError
 import electrumx.lib.coins as lib_coins
+from electrumx.lib import util
 
 
 BASE_DAEMON_URL = 'http://username:password@hostname:321/'
@@ -300,6 +301,28 @@ def test_REQUEST_SLEEP():
 
 def test_BANDWIDTH_UNIT_COST():
     assert_integer('BANDWIDTH_UNIT_COST', 'bw_unit_cost', 5000)
+
+
+@pytest.mark.parametrize("net", ("mainnet", "testnet"))
+def test_BANDWIDTH_UNIT_COST_default_from_coin(net):
+    coin = lib_coins.Coin.lookup_coin_class("argentum", net)
+    setup_base_env()
+    e = Env(coin)
+    assert e.bw_unit_cost == 50_000
+    # the other limits are not raised
+    assert (e.cost_soft_limit, e.cost_hard_limit) == (1000, 10_000)
+    # the environment wins over the coin
+    os.environ['BANDWIDTH_UNIT_COST'] = '33'
+    assert Env(coin).bw_unit_cost == 33
+
+
+def test_BANDWIDTH_UNIT_COST_of_other_coins():
+    setup_base_env()
+    coins = [coin for coin in util.subclasses(lib_coins.Coin)
+             if 'DEFAULT_BANDWIDTH_UNIT_COST' not in vars(coin) and not issubclass(coin, lib_coins.Argentum)]
+    assert len(coins) > 100
+    for coin in coins:
+        assert Env(coin).bw_unit_cost == 5000, coin.__name__
 
 
 def test_DONATION_ADDRESS():

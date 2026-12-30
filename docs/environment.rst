@@ -391,6 +391,7 @@ raise them.
 
   The default value :const:`5,000` bytes, meaning the bandwidth cost assigned to a response
   of 100KB is 20.  If your bandwidth is cheap you should probably raise this.
+  Some coins require a higher default, see ``DEFAULT_BANDWIDTH_UNIT_COST`` in `lib/coins.py`_.
 
 .. envvar:: REQUEST_TIMEOUT
 

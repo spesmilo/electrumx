@@ -94,6 +94,12 @@ class Coin:
     DEFAULT_MAX_SEND = 8_100_000
     DEFAULT_MAX_RECV = 1_000_000
 
+    # Number of bytes that add 1.0 to the cost of a session, see docs/environment.rst.
+    # A session is disconnected when its cost reaches COST_HARD_LIMIT, so this limits how
+    # many headers a client can catch up on.  Coins with large block headers or a short
+    # block time might need a higher value.
+    DEFAULT_BANDWIDTH_UNIT_COST = 5000
+
     MEMPOOL_HISTOGRAM_REFRESH_SECS = 500
     # first bin size in vbytes. smaller bins mean more precision but also bandwidth:
     MEMPOOL_COMPACT_HISTOGRAM_BINSIZE = 30_000
@@ -1340,6 +1346,9 @@ class Argentum(AuxPowMixin, Coin):
     NAME = "Argentum"
     SHORTNAME = "ARG"
     NET = "mainnet"
+    # AuxPoW headers and a short block time: with the usual value, a client that is more
+    # than about 6 weeks behind is disconnected before it has all the headers.
+    DEFAULT_BANDWIDTH_UNIT_COST = 50_000
     P2PKH_VERBYTE = bytes.fromhex("17")
     GENESIS_HASH = ('88c667bc63167685e4e4da058fffdfe8'
                     'e007e5abffd6855de52ad59df7bb0bb2')

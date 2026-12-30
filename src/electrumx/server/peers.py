@@ -23,7 +23,7 @@ from aiorpcx import (Event, Notification, RPCSession, SOCKSError,
                      handler_invocation, ignore_after, sleep, NetAddress)
 from aiorpcx.jsonrpc import CodeMessageError
 
-from electrumx.lib.peer import Peer
+from electrumx.lib.peer import MAX_HOST_STR_LEN, Peer
 from electrumx.lib.util import class_logger, json_deserialize, OldTaskGroup
 from electrumx.server.session import RPCSessionWithTaskGroup
 from electrumx.server.transport import PaddedRSTransport
@@ -64,6 +64,64 @@ class PeerSession(RPCSessionWithTaskGroup):
             pass
         else:
             await handler_invocation(None, request)   # Raises
+
+
+def _normalize_host(host: str) -> str:
+    # "evil.example." is the same host as "evil.example"
+    return host.strip().lower().rstrip('.')
+
+
+def _idna_ascii(host: str) -> Optional[str]:
+    '''The ASCII (punycode) form of a non-ASCII host, or None.
+
+    Python's IDNA codec is slow on long non-ASCII input, so hosts longer than
+    MAX_HOST_STR_LEN are not encoded; no valid peer host is that long.
+    '''
+    if host.isascii() or len(host) > MAX_HOST_STR_LEN:
+        return None
+    try:
+        return host.encode('idna').decode('ascii')
+    except UnicodeError:
+        return None
+
+
+def parse_blacklist(text: str) -> set[str]:
+    '''Parse a blacklist: a JSON array of hostnames, '*.domain' wildcards and IP addresses.'''
+    entries = set()
+    for entry in json_deserialize(text):
+        entry = _normalize_host(entry)
+        if not entry:
+            continue
+        entries.add(entry)
+        # A peer can announce an internationalized name in its punycode form, so also keep that
+        # form. Python's codec implements IDNA2003, which maps some characters (e.g. 'ß' to 'ss')
+        # and so would give a different domain: keep the ASCII form only if it decodes back to
+        # the entry.
+        ascii_entry = _idna_ascii(entry)
+        if ascii_entry is not None:
+            try:
+                if ascii_entry.encode('ascii').decode('idna') == entry:
+                    entries.add(ascii_entry)
+            except UnicodeError:
+                pass
+    return entries
+
+
+def blacklist_matches(blacklist: set[str], host: str, ip_addr: Optional[str]) -> bool:
+    '''True if the host, '*.' + its last two labels, or its IP address is blacklisted.
+
+    A non-ASCII host is also matched in its IDNA form, which is the name it resolves
+    as: 'ſpam.example' (long s) resolves as 'spam.example'.
+    '''
+    host = _normalize_host(host)
+    hosts = [host]
+    ascii_host = _idna_ascii(host)
+    if ascii_host is not None:
+        hosts.append(_normalize_host(ascii_host))
+    items = [ip_addr]
+    for h in hosts:
+        items += [h, '*.' + '.'.join(h.split('.')[-2:])]
+    return any(item in blacklist for item in items)
 
 
 class PeerManager:
@@ -157,7 +215,7 @@ class PeerManager:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url) as response:
                     text = await response.text()
-            return {entry.lower() for entry in json_deserialize(text)}
+            return parse_blacklist(text)
 
         while True:
             try:
@@ -173,10 +231,7 @@ class PeerManager:
             await sleep(600)
 
     def _is_blacklisted(self, peer: Peer) -> bool:
-        host = peer.host.lower()
-        second_level_domain = '*.' + '.'.join(host.split('.')[-2:])
-        return any(item in self.blacklist
-                   for item in (host, second_level_domain, peer.ip_addr))
+        return blacklist_matches(self.blacklist, peer.host, peer.ip_addr)
 
     def _get_recent_good_peers(self) -> list[Peer]:
         cutoff = time.time() - STALE_SECS

@@ -1,6 +1,7 @@
 import pytest
 
 import electrumx.lib.tx_dash as lib_tx_dash
+from electrumx.lib.util import pack_varbytes
 
 
 bfh = bytes.fromhex
@@ -500,3 +501,355 @@ def test_dash_tx_serialize_wrong_tx_type():
         ser = tx.serialize()
     assert ('Dash tx_type does not conform'
             ' with extra payload class' in str(excinfo.value))
+
+
+# Coinbase of Dash mainnet block 2,588,544 (CbTx version 4)
+CB_TX_V4 = (
+    '0300050001000000000000000000000000000000000000000000000000000000000000'
+    '0000ffffffff3103807f271b2f5669614254432f4d696e6564206279206e69636b6832'
+    '3530302f107d9cc800c1144c01a5541247d5600500ffffffff0324987302000000001976'
+    'a914bc89d6071dabc5b4494d303af761a052a5c70d5788ac1b6fc10200000000016a4f'
+    '599904000000001976a914d39f6eac0a903c38ca5f3ac6d384f2c3a7fa2b5588ac0000'
+    '0000cf0400807f27004cb8a456951d834a070bc0b44511c66d204dd26cac0ba7396e7a'
+    '238b1d05f462e51c31f38d9311b821fccc3e04038a362ce8312c1cd9068449f2ab907d'
+    '20a0d300aa03f7e606e07e94fc179954994e12b1c1036f76f764992ea4487ea6633404'
+    '87da6a7aa926736e889e4b89f2c61f1a1c0436bd293f435fd5d4521ca1237a47ae1c55'
+    '06ee1d1c3a78631a04ca558373a53462d5d5ece80add74889e0fe8a095d08ad1b083d4'
+    '0800000000000000000000000000000000000000000000000000000000000000000000')
+
+# Asset unlock tx of Dash mainnet block 2,588,554 (payload version 1)
+ASSET_UNLOCK_TX = (
+    '03000900000128d86427030000001976a91418f4c97d4afbed8e5e02d2850f64f5ffa6'
+    '694ddd88ac0000000091011c41000000000000be000000897f2700746d8540ea36f4cf'
+    'e04ce87fde921da5d01784b5d688b8d00500000000000000ab1be1579c5592e812e3ed'
+    '7c0d078fbd58d65da67ec01508f55e2ea3b3211e0c3d718d3d99639867c9d2b66877d3'
+    '4e800ca24157b0261179ee41e2fded59c39bbc64de971af4c1045866a9bc334e91d4f2'
+    'aae6ce45675d24a00140e313690c22')
+
+
+def test_dash_tx_cb_tx_v4():
+    test = bfh(CB_TX_V4)
+    deser = lib_tx_dash.DeserializerDash(test)
+    tx = deser.read_tx()
+    assert deser.cursor == len(test)
+    assert tx.version == 3
+    assert tx.tx_type == 5
+    assert tx.txid_rev[::-1].hex() == (
+        'd31a2790214c44313845ab5bdbbf4a36eba2266161631992adbf5486c69de307')
+    extra = tx.extra_payload
+    assert extra.version == 4
+    assert extra.height == 2588544
+    assert extra.merkleRootMNList == bfh(
+        '4cb8a456951d834a070bc0b44511c66d204dd26cac0ba7396e7a238b1d05f462')
+    assert extra.merkleRootQuorums == bfh(
+        'e51c31f38d9311b821fccc3e04038a362ce8312c1cd9068449f2ab907d20a0d3')
+    assert extra.bestCLHeightDiff == 0
+    assert len(extra.bestCLSignature) == 96
+    assert extra.assetLockedAmount == 9708835492234
+    assert extra.merkleRootAssetUnlocks == bytes(32)
+    ser = tx.serialize()
+    assert ser == test
+
+
+# There are no version 3 ProTx payloads and no version 2 asset unlocks in the
+# test data above. The payloads of the tests below are put together field
+# by field, following the serialization code of Dash Core v24.
+
+def _spec_tx(tx_type, payload_hex):
+    '''Return a special tx without inputs and outputs carrying the payload.'''
+    payload = bfh(''.join(payload_hex))
+    return (bfh('0300') + bytes([tx_type, 0]) + bfh('00' '00' '00000000')
+            + pack_varbytes(payload))
+
+
+def _read_spec_tx(test):
+    deser = lib_tx_dash.DeserializerDash(test)
+    tx = deser.read_tx()
+    assert deser.cursor == len(test)
+    assert tx.version == 3
+    assert tx.serialize() == test
+    return tx
+
+
+# netInfo with an IPv4 address and a domain as CORE_P2P entries
+NET_INFO = (
+    '01'                            # version
+    '01'                            # number of purposes
+    '00'                            # purpose: CORE_P2P
+    '02'                            # number of entries
+    '01' '01' '04' '01020304' '270f'            # IPv4 1.2.3.4:9999
+    '02' '0b' '6578616d706c652e6f7267' '270f'   # example.org:9999
+)
+
+# netInfo of an EvoNode: CORE_P2P, PLATFORM_P2P and PLATFORM_HTTPS entries
+NET_INFO_EVO = (
+    '01'                            # version
+    '03'                            # number of purposes
+    '00' '01' '01' '01' '04' '01020304' '270f'      # IPv4 1.2.3.4:9999
+    '01' '01' '01' '02' '10' + '20010db8' + '00' * 11 + '01' + '6590'   # IPv6
+    '02' '01' '02' '0b' '6578616d706c652e6f7267' '01bb'     # example.org:443
+)
+
+PAYOUT_1 = '1976a914' + '11' * 20 + '88ac'
+PAYOUT_2 = '17a914' + '22' * 20 + '87'
+
+
+def test_dash_tx_pro_reg_tx_v3():
+    test = _spec_tx(1, (
+        '0300',                     # version
+        '0000',                     # type
+        '0000',                     # mode
+        'aa' * 32, '01000000',      # collateralOutpoint
+        NET_INFO,                   # netInfo
+        'bb' * 20,                  # KeyIdOwner
+        'cc' * 48,                  # PubKeyOperator
+        'dd' * 20,                  # KeyIdVoting
+        'f401',                     # operatorReward
+        '02',                       # number of payouts
+        PAYOUT_1, '7017',           # scriptPayout, reward
+        PAYOUT_2, 'a00f',           # scriptPayout, reward
+        '00',                       # number of shares
+        '00000000',                 # earlyPeriodBlocks
+        '0000000000000000',         # earlyPenalty
+        'ee' * 32,                  # inputsHash
+        '00',                       # payloadSig
+    ))
+    tx = _read_spec_tx(test)
+    assert tx.tx_type == 1
+    extra = tx.extra_payload
+    assert extra.version == 3
+    assert extra.type == 0
+    assert extra.mode == 0
+    assert extra.collateralOutpoint.hash == bfh('aa' * 32)
+    assert extra.collateralOutpoint.index == 1
+    assert extra.ipAddress == b''
+    assert extra.port == 0
+    assert extra.netInfo.version == 1
+    assert len(extra.netInfo.entries) == 1
+    purpose, entries = extra.netInfo.entries[0]
+    assert purpose == 0
+    assert len(entries) == 2
+    assert entries[0].type == 1
+    assert entries[0].network == 1
+    assert entries[0].address == bfh('01020304')
+    assert entries[0].port == 9999
+    assert entries[1].type == 2
+    assert entries[1].address == b'example.org'
+    assert entries[1].port == 9999
+    assert extra.KeyIdOwner == bfh('bb' * 20)
+    assert extra.PubKeyOperator == bfh('cc' * 48)
+    assert extra.KeyIdVoting == bfh('dd' * 20)
+    assert extra.operatorReward == 500
+    assert extra.scriptPayout == b''
+    assert len(extra.payouts) == 2
+    assert extra.payouts[0].scriptPayout == bfh(PAYOUT_1)[1:]
+    assert extra.payouts[0].reward == 6000
+    assert extra.payouts[1].scriptPayout == bfh(PAYOUT_2)[1:]
+    assert extra.payouts[1].reward == 4000
+    assert extra.shares == []
+    assert extra.joinSigs == []
+    assert extra.earlyPeriodBlocks == 0
+    assert extra.earlyPenalty == 0
+    assert extra.inputsHash == bfh('ee' * 32)
+    assert extra.platformNodeID == b''
+    assert extra.payloadSig == b''
+
+
+def test_dash_tx_pro_reg_tx_v3_shared_evo():
+    test = _spec_tx(1, (
+        '0300',                     # version
+        '0100',                     # type
+        '0000',                     # mode
+        '00' * 32, '00000000',      # collateralOutpoint
+        NET_INFO_EVO,               # netInfo
+        'bb' * 20,                  # KeyIdOwner
+        'cc' * 48,                  # PubKeyOperator
+        'dd' * 20,                  # KeyIdVoting
+        '0000',                     # operatorReward
+        '01',                       # number of payouts
+        PAYOUT_1, '1027',           # scriptPayout, reward
+        '02',                       # number of shares
+        '00e8764817000000', PAYOUT_1, '00', '31' * 20,
+        '00b864d945000000', PAYOUT_2, PAYOUT_1, '32' * 20,
+        '41' * 65,                  # joinSigs
+        '42' * 65,
+        '40e20100',                 # earlyPeriodBlocks
+        '00e1f50500000000',         # earlyPenalty
+        'ee' * 32,                  # inputsHash
+        'ab' * 20,                  # platformNodeID
+        '41' + '1f' * 65,           # payloadSig
+    ))
+    tx = _read_spec_tx(test)
+    assert tx.tx_type == 1
+    extra = tx.extra_payload
+    assert extra.version == 3
+    assert extra.type == 1
+    assert [purpose for purpose, _ in extra.netInfo.entries] == [0, 1, 2]
+    ipv6 = extra.netInfo.entries[1][1][0]
+    assert ipv6.type == 1
+    assert ipv6.network == 2
+    assert ipv6.address == bfh('20010db8' + '00' * 11 + '01')
+    assert ipv6.port == 26000
+    assert extra.netInfo.entries[2][1][0].address == b'example.org'
+    assert extra.netInfo.entries[2][1][0].port == 443
+    assert len(extra.payouts) == 1
+    assert extra.payouts[0].reward == 10000
+    assert len(extra.shares) == 2
+    assert extra.shares[0].amount == 1000 * 10 ** 8
+    assert extra.shares[0].scriptRefund == bfh(PAYOUT_1)[1:]
+    assert extra.shares[0].scriptReward == b''
+    assert extra.shares[0].KeyIdOwner == bfh('31' * 20)
+    assert extra.shares[1].amount == 3000 * 10 ** 8
+    assert extra.shares[1].scriptRefund == bfh(PAYOUT_2)[1:]
+    assert extra.shares[1].scriptReward == bfh(PAYOUT_1)[1:]
+    assert extra.shares[1].KeyIdOwner == bfh('32' * 20)
+    assert extra.joinSigs == [bfh('41' * 65), bfh('42' * 65)]
+    assert extra.earlyPeriodBlocks == 123456
+    assert extra.earlyPenalty == 10 ** 8
+    assert extra.inputsHash == bfh('ee' * 32)
+    assert extra.platformNodeID == bfh('ab' * 20)
+    assert extra.platformP2PPort == 0
+    assert extra.platformHTTPPort == 0
+    assert extra.payloadSig == bfh('1f' * 65)
+
+
+def test_dash_tx_pro_up_serv_tx_v3():
+    test = _spec_tx(2, (
+        '0300',                     # version
+        '0000',                     # type
+        'aa' * 32,                  # proTxHash
+        NET_INFO,                   # netInfo
+        '00',                       # scriptOperatorPayout
+        'ee' * 32,                  # inputsHash
+        '99' * 96,                  # payloadSig
+    ))
+    tx = _read_spec_tx(test)
+    assert tx.tx_type == 2
+    extra = tx.extra_payload
+    assert extra.version == 3
+    assert extra.type == 0
+    assert extra.proTxHash == bfh('aa' * 32)
+    assert extra.ipAddress == b''
+    assert extra.port == 0
+    assert len(extra.netInfo.entries[0][1]) == 2
+    assert extra.scriptOperatorPayout == b''
+    assert extra.inputsHash == bfh('ee' * 32)
+    assert extra.platformNodeID == b''
+    assert extra.payloadSig == bfh('99' * 96)
+
+
+def test_dash_tx_pro_up_serv_tx_v3_evo():
+    test = _spec_tx(2, (
+        '0300',                     # version
+        '0100',                     # type
+        'aa' * 32,                  # proTxHash
+        NET_INFO_EVO,               # netInfo
+        PAYOUT_1,                   # scriptOperatorPayout
+        'ee' * 32,                  # inputsHash
+        'ab' * 20,                  # platformNodeID
+        '99' * 96,                  # payloadSig
+    ))
+    tx = _read_spec_tx(test)
+    assert tx.tx_type == 2
+    extra = tx.extra_payload
+    assert extra.version == 3
+    assert extra.type == 1
+    assert [purpose for purpose, _ in extra.netInfo.entries] == [0, 1, 2]
+    assert extra.scriptOperatorPayout == bfh(PAYOUT_1)[1:]
+    assert extra.platformNodeID == bfh('ab' * 20)
+    assert extra.platformP2PPort == 0
+    assert extra.platformHTTPPort == 0
+    assert extra.payloadSig == bfh('99' * 96)
+
+
+def test_dash_tx_net_info_invalid_entry():
+    # an invalid entry is serialized as its type code only
+    test = _spec_tx(2, (
+        '0300',                     # version
+        '0000',                     # type
+        'aa' * 32,                  # proTxHash
+        '01' '01' '00' '02' 'ff' '01' '01' '04' '01020304' '270f',  # netInfo
+        '00',                       # scriptOperatorPayout
+        'ee' * 32,                  # inputsHash
+        '99' * 96,                  # payloadSig
+    ))
+    tx = _read_spec_tx(test)
+    entries = tx.extra_payload.netInfo.entries[0][1]
+    assert [entry.type for entry in entries] == [0xff, 1]
+    assert entries[1].port == 9999
+
+
+def test_dash_tx_pro_up_reg_tx_v3():
+    test = _spec_tx(3, (
+        '0300',                     # version
+        'aa' * 32,                  # proTxHash
+        '0000',                     # mode
+        'cc' * 48,                  # PubKeyOperator
+        'dd' * 20,                  # KeyIdVoting
+        '02',                       # number of payouts
+        PAYOUT_1, '8813',           # scriptPayout, reward
+        PAYOUT_2, '8813',           # scriptPayout, reward
+        'ee' * 32,                  # inputsHash
+        '41' + '1f' * 65,           # payloadSig
+    ))
+    tx = _read_spec_tx(test)
+    assert tx.tx_type == 3
+    extra = tx.extra_payload
+    assert extra.version == 3
+    assert extra.proTxHash == bfh('aa' * 32)
+    assert extra.mode == 0
+    assert extra.PubKeyOperator == bfh('cc' * 48)
+    assert extra.KeyIdVoting == bfh('dd' * 20)
+    assert extra.scriptPayout == b''
+    assert [payout.reward for payout in extra.payouts] == [5000, 5000]
+    assert extra.payouts[1].scriptPayout == bfh(PAYOUT_2)[1:]
+    assert extra.inputsHash == bfh('ee' * 32)
+    assert extra.payloadSig == bfh('1f' * 65)
+
+
+def test_dash_tx_pro_up_rev_tx_v3():
+    # version 3 does not change the layout of this payload
+    test = _spec_tx(4, (
+        '0300',                     # version
+        'aa' * 32,                  # proTxHash
+        '0100',                     # reason
+        'ee' * 32,                  # inputsHash
+        '99' * 96,                  # payloadSig
+    ))
+    tx = _read_spec_tx(test)
+    assert tx.tx_type == 4
+    extra = tx.extra_payload
+    assert extra.version == 3
+    assert extra.reason == 1
+    assert extra.payloadSig == bfh('99' * 96)
+
+
+def test_dash_tx_asset_unlock_tx():
+    # the txid of a version 1 asset unlock is the hash of the whole tx
+    test = bfh(ASSET_UNLOCK_TX)
+    tx = _read_spec_tx(test)
+    assert tx.tx_type == 9
+    assert len(tx.extra_payload) == 145
+    assert tx.extra_payload[0] == 1
+    assert tx.txid_rev[::-1].hex() == (
+        '0fcfbd89a83d2cc75b26cc7cd060b01b4563bafe7ce72d768e1c936a92061a41')
+    assert tx.wtxid_rev == tx.txid_rev
+
+
+def test_dash_tx_asset_unlock_tx_v2():
+    # the txid of a version 2 asset unlock does not commit to the quorum
+    # signing info, the last 132 bytes of the payload
+    test = bytearray(bfh(ASSET_UNLOCK_TX))
+    test[-145] = 2
+    tx = _read_spec_tx(bytes(test))
+    assert tx.tx_type == 9
+    assert tx.extra_payload[0] == 2
+    assert tx.txid_rev[::-1].hex() == (
+        'c91af1f2ccd8ee17125663b3fb89830e762d9b437493b427701a089cbcfc3687')
+    assert tx.wtxid_rev == tx.txid_rev
+    # a re-signed instance of the same withdrawal has the same txid
+    resigned = test[:-132] + bytes(range(132))
+    assert _read_spec_tx(bytes(resigned)).txid_rev == tx.txid_rev
+    # the rest of the tx is committed to
+    test[-140] ^= 1
+    assert _read_spec_tx(bytes(test)).txid_rev != tx.txid_rev

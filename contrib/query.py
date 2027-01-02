@@ -24,7 +24,7 @@ async def print_stats(hist_db, utxo_db):
     count = 0
     for key in utxo_db.iterator(prefix=b'u', include_value=False):
         count += 1
-    print(f'UTXO count: {utxos}')
+    print(f'UTXO count: {count}')
 
     count = 0
     for key in utxo_db.iterator(prefix=b'h', include_value=False):
